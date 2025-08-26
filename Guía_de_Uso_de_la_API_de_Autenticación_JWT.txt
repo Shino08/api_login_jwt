@@ -1,0 +1,252 @@
+# Guía de Uso de la API de Autenticación JWT
+
+Esta guía explica cómo utilizar los endpoints de la API de Autenticación JWT, incluyendo formatos de solicitud, requisitos de autenticación y ejemplos de peticiones.
+
+## Tabla de Contenidos
+1. Endpoints de Autenticación
+2. Endpoints de Gestión de Usuarios
+3. Flujo de Autenticación
+4. Manejo de Errores
+5. Mejores Prácticas
+
+## 1. Endpoints de Autenticación
+
+### Registrar un Nuevo Usuario
+- **URL**: `/api/auth/register`
+- **Método**: POST
+- **Autenticación**: Ninguna
+- **Cuerpo de la Solicitud**:
+  {
+    "username": "johndoe",
+    "email": "john@example.com",
+    "password": "securepassword123"
+  }
+- **Respuesta Exitosa** (201 Created):
+  {
+    "message": "Usuario registrado exitosamente",
+    "user": {
+      "id": 1,
+      "username": "johndoe",
+      "email": "john@example.com"
+    },
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+  }
+- **Respuestas de Error**:
+  - 400 Bad Request: Campos faltantes o usuario ya existe
+  - 500 Server Error: Error interno del servidor
+
+### Iniciar Sesión de Usuario
+- **URL**: `/api/auth/login`
+- **Método**: POST
+- **Autenticación**: Ninguna
+- **Cuerpo de la Solicitud**:
+  {
+    "email": "john@example.com",
+    "password": "securepassword123"
+  }
+- **Respuesta Exitosa** (200 OK):
+  {
+    "message": "Inicio de sesión exitoso",
+    "user": {
+      "id": 1,
+      "username": "johndoe",
+      "email": "john@example.com"
+    },
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+  }
+- **Respuestas de Error**:
+  - 400 Bad Request: Credenciales inválidas o campos faltantes
+  - 500 Server Error: Error interno del servidor
+
+### Obtener Usuario Actual
+- **URL**: `/api/auth/me`
+- **Método**: GET
+- **Autenticación**: Requerida (Token JWT)
+- **Cabeceras**:
+  Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+- **Respuesta Exitosa** (200 OK):
+  {
+    "user": {
+      "id": 1,
+      "username": "johndoe",
+      "email": "john@example.com"
+    }
+  }
+- **Respuestas de Error**:
+  - 401 Unauthorized: No se proporcionó token
+  - 403 Forbidden: Token inválido
+  - 404 Not Found: Usuario no encontrado
+  - 500 Server Error: Error interno del servidor
+
+## 2. Endpoints de Gestión de Usuarios
+
+### Obtener Todos los Usuarios (Solo Administrador)
+- **URL**: `/api/users`
+- **Método**: GET
+- **Autenticación**: Requerida (Token JWT con rol de administrador)
+- **Cabeceras**:
+  Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+- **Respuesta Exitosa** (200 OK):
+  {
+    "users": [
+      {
+        "id": 1,
+        "username": "johndoe",
+        "email": "john@example.com",
+        "created_at": "2023-09-15T12:00:00Z"
+      },
+      {
+        "id": 2,
+        "username": "janedoe",
+        "email": "jane@example.com",
+        "created_at": "2023-09-16T12:00:00Z"
+      }
+    ]
+  }
+- **Respuestas de Error**:
+  - 401 Unauthorized: No se proporcionó token
+  - 403 Forbidden: No es administrador
+  - 500 Server Error: Error interno del servidor
+
+### Obtener Usuario por ID
+- **URL**: `/api/users/:id`
+- **Método**: GET
+- **Autenticación**: Requerida (Token JWT)
+- **Cabeceras**:
+  Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+- **Respuesta Exitosa** (200 OK):
+  {
+    "user": {
+      "id": 1,
+      "username": "johndoe",
+      "email": "john@example.com",
+      "created_at": "2023-09-15T12:00:00Z"
+    }
+  }
+- **Respuestas de Error**:
+  - 401 Unauthorized: No se proporcionó token
+  - 403 Forbidden: Token inválido
+  - 404 Not Found: Usuario no encontrado
+  - 500 Server Error: Error interno del servidor
+
+### Actualizar Usuario
+- **URL**: `/api/users/:id`
+- **Método**: PUT
+- **Autenticación**: Requerida (Token JWT)
+- **Cabeceras**:
+  Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+- **Cuerpo de la Solicitud**:
+  {
+    "username": "johndoe_updated",
+    "email": "john_new@example.com"
+  }
+- **Respuesta Exitosa** (200 OK):
+  {
+    "message": "Usuario actualizado exitosamente"
+  }
+- **Respuestas de Error**:
+  - 401 Unauthorized: No se proporcionó token
+  - 403 Forbidden: Token inválido
+  - 404 Not Found: Usuario no encontrado
+  - 500 Server Error: Error interno del servidor
+
+### Eliminar Usuario
+- **URL**: `/api/users/:id`
+- **Método**: DELETE
+- **Autenticación**: Requerida (Token JWT)
+- **Cabeceras**:
+  Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+- **Respuesta Exitosa** (200 OK):
+  {
+    "message": "Usuario eliminado exitosamente"
+  }
+- **Respuestas de Error**:
+  - 401 Unauthorized: No se proporcionó token
+  - 403 Forbidden: Token inválido
+  - 404 Not Found: Usuario no encontrado
+  - 500 Server Error: Error interno del servidor
+
+## 3. Flujo de Autenticación
+
+### Flujo Completo de Autenticación:
+
+1. **Registrar un nuevo usuario**:
+   curl -X POST http://localhost:3000/api/auth/register \
+     -H "Content-Type: application/json" \
+     -d '{"username":"johndoe","email":"john@example.com","password":"securepassword123"}'
+
+2. **Iniciar sesión con credenciales**:
+   curl -X POST http://localhost:3000/api/auth/login \
+     -H "Content-Type: application/json" \
+     -d '{"email":"john@example.com","password":"securepassword123"}'
+
+3. **Guardar el token JWT** de la respuesta.
+
+4. **Acceder a rutas protegidas** usando el token:
+   curl -X GET http://localhost:3000/api/auth/me \
+     -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+
+## 4. Manejo de Errores
+
+La API utiliza códigos de estado HTTP estándar:
+
+- **200 OK**: Solicitud exitosa
+- **201 Created**: Recurso creado exitosamente
+- **400 Bad Request**: Entrada o solicitud inválida
+- **401 Unauthorized**: Autenticación requerida
+- **403 Forbidden**: Autenticado pero no autorizado
+- **404 Not Found**: Recurso no encontrado
+- **500 Server Error**: Error interno del servidor
+
+Las respuestas de error siguen este formato:
+{
+  "message": "Descripción del error"
+}
+
+## 5. Mejores Prácticas
+
+1. **Seguridad del Token**:
+   - Almacenar tokens de forma segura (cookies HttpOnly en navegadores)
+   - Nunca almacenar en localStorage para aplicaciones en producción
+   - Implementar mecanismo de renovación de token para sesiones de larga duración
+
+2. **Requisitos de Contraseña**:
+   - Aplicar políticas de contraseñas fuertes
+   - Considerar implementar validación de fortaleza de contraseña
+
+3. **Limitación de Tasa**:
+   - Implementar limitación de tasa para intentos de inicio de sesión para prevenir ataques de fuerza bruta
+
+4. **HTTPS**:
+   - Siempre usar HTTPS en producción para proteger datos en tránsito
+
+5. **Validación**:
+   - Validar todos los datos de entrada tanto en el lado del cliente como del servidor
+
+6. **Pruebas**:
+   - Probar endpoints de API con herramientas como Postman o Insomnia
+   - Crear pruebas automatizadas para flujos críticos de autenticación
+
+## Usuarios Predeterminados
+
+La base de datos viene con dos usuarios preconfigurados:
+
+1. **Usuario Administrador**:
+   - Email: admin@example.com
+   - Contraseña: admin123
+   - Rol: admin
+
+2. **Usuario Regular**:
+   - Email: user@example.com
+   - Contraseña: user123
+   - Rol: user
+
+## Esquema de Base de Datos
+
+La base de datos incluye estas tablas:
+- users: Almacena información de usuarios
+- token_blacklist: Almacena tokens invalidados (para funcionalidad de cierre de sesión)
+
+Para más detalles, consulte el esquema SQL en src/database/database.sql
+
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"

@@ -1,0 +1,932 @@
+GUÍA PASO A PASO: API DE AUTENTICACIÓN JWT CON PRUEBAS EN THUNDER CLIENT
+
+PASO 1: CONFIGURACIÓN INICIAL DEL PROYECTO
+
+1.1 Crear la estructura de carpetas
+mkdir API_LOGIN_JWT
+cd API_LOGIN_JWT
+mkdir -p src/controllers src/database src/routes src/middleware
+New-Item -Path src/app.js, src/db.js, src/index.js, .env -ItemType File
+1.2 Inicializar el proyecto de Node.js
+npm init -y
+
+1.3 Modificar package.json para usar módulos ES
+{
+  "name": "api-login-jwt",
+  "version": "1.0.0",
+  "description": "JWT Authentication API with SQL Database",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "nodemon src/index.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": ["jwt", "authentication", "api", "express", "mysql"],
+  "author": "",
+  "license": "ISC"
+}
+
+1.4 Instalar dependencias
+npm install express mysql2 bcrypt jsonwebtoken cors dotenv
+npm install --save-dev nodemon
+
+PASO 2: CONFIGURACIÓN DEL ENTORNO
+
+2.1 Configurar variables de entorno
+# Archivo .env - Almacena configuraciones sensibles fuera del código
+PORT=3000                           # Puerto en el que se ejecutará el servidor
+DB_HOST=localhost                   # Host de la base de datos
+DB_USER=root                        # Usuario de la base de datos
+DB_PASSWORD=tu_contraseña           # Contraseña de la base de datos
+DB_NAME=jwt_auth_db                 # Nombre de la base de datos
+JWT_SECRET=tu_clave_secreta_jwt     # Clave secreta para firmar los tokens JWT
+
+PASO 3: CONFIGURACIÓN DE LA BASE DE DATOS
+
+3.1 Crear el archivo SQL
+-- Crear base de datos
+CREATE DATABASE IF NOT EXISTS jwt_auth_db;
+-- Seleccionar la base de datos para usar
+USE jwt_auth_db;
+
+-- Tabla de usuarios
+CREATE TABLE IF NOT EXISTS users (
+  id INT AUTO_INCREMENT PRIMARY KEY,  -- Identificador único con autoincremento
+  username VARCHAR(50) NOT NULL,      -- Nombre de usuario, obligatorio
+  email VARCHAR(100) NOT NULL UNIQUE, -- Email único, obligatorio
+  password VARCHAR(255) NOT NULL,     -- Contraseña hasheada, longitud para bcrypt
+  role ENUM('user', 'admin') DEFAULT 'user', -- Rol del usuario, por defecto 'user'
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, -- Fecha de creación automática
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP -- Actualización automática
+);
+
+-- Crear usuario administrador (contraseña: admin123)
+INSERT INTO users (username, email, password, role)
+VALUES ('admin', 'admin@example.com', '$2b$10$rIC/UgPkTgT/Vx.Z14xgAO3LXeU3hR7NR9yS0qKPF84T8iFKJKQFG', 'admin');
+-- El hash de la contraseña ya está generado con bcrypt para 'admin123'
+
+-- Crear usuario regular (contraseña: user123)
+INSERT INTO users (username, email, password)
+VALUES ('user', 'user@example.com', '$2b$10$vPf94.qFkVqZdVWE5X.Lz.8UK9LXUBhIvPwHEULlwQQUBVRZuZYyO');
+-- El hash de la contraseña ya está generado con bcrypt para 'user123'
+
+-- Tabla de lista negra de tokens (para invalidar tokens en cierre de sesión)
+CREATE TABLE IF NOT EXISTS token_blacklist (
+  id INT AUTO_INCREMENT PRIMARY KEY,  -- Identificador único
+  token VARCHAR(255) NOT NULL,        -- Token JWT invalidado
+  expires_at TIMESTAMP NOT NULL,      -- Fecha de expiración del token
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP -- Fecha de creación del registro
+);
+
+-- Añadir índice para búsquedas de token más rápidas
+CREATE INDEX idx_token ON token_blacklist(token);
+-- El índice mejora el rendimiento de las consultas que buscan tokens específicos
+
+PASO 4: IMPLEMENTACIÓN DE LA CONEXIÓN A LA BASE DE DATOS
+
+4.1 Crear el archivo de conexión a la base de datos
+import mysql from "mysql2/promise" // Importamos mysql2 con soporte para promesas
+import dotenv from "dotenv"        // Para cargar variables de entorno
+
+dotenv.config() // Carga las variables de entorno del archivo .env
+
+// Crear un pool de conexiones usando mysql2/promise
+const pool = mysql.createPool({
+  host: process.env.DB_HOST || "localhost",     // Host de la BD desde variables de entorno o valor por defecto
+  user: process.env.DB_USER || "root",          // Usuario de la BD
+  password: process.env.DB_PASSWORD || "",      // Contraseña de la BD
+  database: process.env.DB_NAME || "jwt_auth_db", // Nombre de la BD
+  waitForConnections: true,    // Espera si no hay conexiones disponibles
+  connectionLimit: 10,         // Máximo de 10 conexiones simultáneas
+  queueLimit: 0,               // Sin límite en la cola de conexiones pendientes
+})
+// Usamos un pool en lugar de una única conexión para manejar múltiples solicitudes simultáneas
+
+// Función de conexión a la base de datos
+export const connectDB = async () => {
+  try {
+    const connection = await pool.getConnection() // Obtiene una conexión del pool
+    console.log("Base de datos conectada exitosamente") // Mensaje de éxito
+    connection.release() // Devuelve la conexión al pool
+    return true // Indica que la conexión fue exitosa
+  } catch (error) {
+    console.error("Conexión a la base de datos fallida:", error.message) // Mensaje de error
+    return false // Indica que la conexión falló
+  }
+}
+
+// Función de consulta usando API basada en Promesas
+export const query = async (sql, params) => {
+  try {
+    const [results] = await pool.execute(sql, params) // Ejecuta la consulta SQL con parámetros
+    // Usamos pool.execute en lugar de pool.query para prevenir inyección SQL
+    return results // Devuelve los resultados de la consulta
+  } catch (error) {
+    console.error("Error al ejecutar consulta:", error.message) // Mensaje de error
+    throw error // Propaga el error para manejarlo en el controlador
+  }
+}
+
+// Exportamos las funciones para usarlas en otros archivos
+export default { connectDB, query }
+
+PASO 5: IMPLEMENTACIÓN DEL MIDDLEWARE DE AUTENTICACIÓN
+
+5.1 Crear el middleware de autenticación
+import jwt from "jsonwebtoken"     // Para verificar tokens JWT
+import { query } from "../db.js"   // Importamos la función de consulta a la BD
+import dotenv from "dotenv"        // Para cargar variables de entorno
+
+dotenv.config() // Carga las variables de entorno
+
+const JWT_SECRET = process.env.JWT_SECRET || "your_jwt_secret_key" // Clave para verificar tokens
+
+// Middleware para autenticar token JWT
+export const authenticateToken = (req, res, next) => {
+  const authHeader = req.headers["authorization"] // Obtiene el header de autorización
+  const token = authHeader && authHeader.split(" ")[1] // Extrae el token del formato "Bearer TOKEN"
+
+  if (!token) {
+    // Si no hay token, devuelve error 401 (No autorizado)
+    return res.status(401).json({ message: "Acceso denegado. No se proporcionó token." })
+  }
+
+  try {
+    // Verifica el token con la clave secreta
+    const decoded = jwt.verify(token, JWT_SECRET)
+    req.user = decoded // Almacena los datos del usuario decodificados en el objeto request
+    next() // Continúa con el siguiente middleware o controlador
+  } catch (error) {
+    // Si el token es inválido o ha expirado
+    return res.status(403).json({ message: "Token inválido" })
+  }
+}
+
+// Middleware para verificar si el usuario es administrador
+export const isAdmin = async (req, res, next) => {
+  try {
+    // Consulta el rol del usuario en la base de datos
+    const users = await query("SELECT role FROM users WHERE id = ?", [req.user.id])
+
+    if (users.length === 0) {
+      // Si no se encuentra el usuario
+      return res.status(404).json({ message: "Usuario no encontrado" })
+    }
+
+    const user = users[0]
+
+    if (user.role !== "admin") {
+      // Si el usuario no tiene rol de administrador
+      return res.status(403).json({ message: "Acceso denegado. Se requiere rol de administrador." })
+    }
+
+    next() // Si es admin, continúa con el siguiente middleware o controlador
+  } catch (error) {
+    console.error("Error en verificación de admin:", error)
+    res.status(500).json({ message: "Error del servidor" })
+  }
+}
+
+// Exportamos los middlewares
+export default {
+  authenticateToken,
+  isAdmin,
+}
+
+PASO 6: IMPLEMENTACIÓN DE LOS CONTROLADORES DE AUTENTICACIÓN
+
+6.1 Crear el controlador de autenticación
+import bcrypt from "bcrypt"         // Para hash y comparación de contraseñas
+import jwt from "jsonwebtoken"      // Para generar tokens JWT
+import { query } from "../db.js"    // Función para consultas a la BD
+import dotenv from "dotenv"         // Para variables de entorno
+
+dotenv.config() // Carga variables de entorno
+
+const JWT_SECRET = process.env.JWT_SECRET || "your_jwt_secret_key" // Clave para firmar tokens
+
+// Registrar un nuevo usuario
+export const register = async (req, res) => {
+  try {
+    const { username, email, password } = req.body // Extrae datos del cuerpo de la solicitud
+
+    // Validar entrada - todos los campos son obligatorios
+    if (!username || !email || !password) {
+      return res.status(400).json({ message: "Todos los campos son requeridos" })
+    }
+
+    // Verificar si el usuario ya existe en la base de datos
+    const existingUser = await query("SELECT * FROM users WHERE email = ?", [email])
+    if (existingUser.length > 0) {
+      return res.status(400).json({ message: "El usuario ya existe" })
+    }
+
+    // Generar salt para el hash (10 rondas es el estándar recomendado)
+    const salt = await bcrypt.genSalt(10)
+    // Crear hash de la contraseña para almacenamiento seguro
+    const hashedPassword = await bcrypt.hash(password, salt)
+
+    // Insertar el nuevo usuario en la base de datos
+    await query("INSERT INTO users (username, email, password) VALUES (?, ?, ?)", 
+      [username, email, hashedPassword])
+
+    // Obtener el usuario recién creado (para obtener su ID)
+    const users = await query("SELECT id, username, email FROM users WHERE email = ?", [email])
+    const user = users[0]
+
+    // Generar token JWT para autenticación inmediata
+    const token = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: "1d" })
+
+    // Responder con éxito y datos del usuario (sin la contraseña)
+    res.status(201).json({
+      message: "Usuario registrado exitosamente",
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+      },
+      token, // Incluye el token para que el usuario pueda autenticarse inmediatamente
+    })
+  } catch (error) {
+    console.error("Error de registro:", error)
+    res.status(500).json({ message: "Error del servidor" })
+  }
+}
+
+// Iniciar sesión de usuario
+export const login = async (req, res) => {
+  try {
+    const { email, password } = req.body // Extrae credenciales del cuerpo
+
+    // Validar que se proporcionaron email y contraseña
+    if (!email || !password) {
+      return res.status(400).json({ message: "Email y contraseña son requeridos" })
+    }
+
+    // Buscar el usuario por email
+    const users = await query("SELECT * FROM users WHERE email = ?", [email])
+    if (users.length === 0) {
+      // Usuario no encontrado, pero por seguridad no especificamos cuál campo es incorrecto
+      return res.status(400).json({ message: "Credenciales inválidas" })
+    }
+
+    const user = users[0]
+
+    // Verificar si la contraseña coincide con el hash almacenado
+    const isMatch = await bcrypt.compare(password, user.password)
+    if (!isMatch) {
+      // Contraseña incorrecta
+      return res.status(400).json({ message: "Credenciales inválidas" })
+    }
+
+    // Generar token JWT con el ID del usuario
+    const token = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: "1d" })
+
+    // Responder con éxito y datos del usuario (sin la contraseña)
+    res.json({
+      message: "Inicio de sesión exitoso",
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+      },
+      token,
+    })
+  } catch (error) {
+    console.error("Error de inicio de sesión:", error)
+    res.status(500).json({ message: "Error del servidor" })
+  }
+}
+
+// Obtener usuario actual (usando el token)
+export const getCurrentUser = async (req, res) => {
+  try {
+    // Buscar el usuario por ID (el ID viene del token JWT verificado)
+    const users = await query("SELECT id, username, email FROM users WHERE id = ?", [req.user.id])
+    if (users.length === 0) {
+      return res.status(404).json({ message: "Usuario no encontrado" })
+    }
+
+    const user = users[0]
+    // Devolver los datos del usuario (sin información sensible)
+    res.json({ user })
+  } catch (error) {
+    console.error("Error al obtener usuario actual:", error)
+    res.status(500).json({ message: "Error del servidor" })
+  }
+}
+
+// Exportar las funciones del controlador
+export default {
+  register,
+  login,
+  getCurrentUser,
+}
+
+PASO 7: IMPLEMENTACIÓN DE LOS CONTROLADORES DE USUARIO
+
+7.1 Crear el controlador de usuarios
+import { query } from "../db.js" // Importamos la función de consulta a la BD
+
+// Obtener todos los usuarios
+export const getAllUsers = async (req, res) => {
+  try {
+    // Consulta todos los usuarios (excluyendo contraseñas)
+    const users = await query("SELECT id, username, email, created_at FROM users")
+    res.json({ users }) // Devuelve la lista de usuarios
+  } catch (error) {
+    console.error("Error al obtener todos los usuarios:", error)
+    res.status(500).json({ message: "Error del servidor" })
+  }
+}
+
+// Obtener usuario por ID
+export const getUserById = async (req, res) => {
+  try {
+    const { id } = req.params // Obtiene el ID de los parámetros de la URL
+    
+    // Busca el usuario por ID (excluyendo contraseña)
+    const users = await query("SELECT id, username, email, created_at FROM users WHERE id = ?", [id])
+
+    if (users.length === 0) {
+      // Si no se encuentra el usuario
+      return res.status(404).json({ message: "Usuario no encontrado" })
+    }
+
+    // Devuelve los datos del usuario encontrado
+    res.json({ user: users[0] })
+  } catch (error) {
+    console.error("Error al obtener usuario por ID:", error)
+    res.status(500).json({ message: "Error del servidor" })
+  }
+}
+
+// Actualizar usuario
+export const updateUser = async (req, res) => {
+  try {
+    const { id } = req.params // ID del usuario a actualizar
+    const { username, email } = req.body // Nuevos datos
+
+    // Verificar si el usuario existe
+    const users = await query("SELECT * FROM users WHERE id = ?", [id])
+    if (users.length === 0) {
+      return res.status(404).json({ message: "Usuario no encontrado" })
+    }
+
+    // Actualizar los datos del usuario
+    await query("UPDATE users SET username = ?, email = ? WHERE id = ?", 
+      [username, email, id])
+
+    // Responder con éxito
+    res.json({ message: "Usuario actualizado exitosamente" })
+  } catch (error) {
+    console.error("Error al actualizar usuario:", error)
+    res.status(500).json({ message: "Error del servidor" })
+  }
+}
+
+// Eliminar usuario
+export const deleteUser = async (req, res) => {
+  try {
+    const { id } = req.params // ID del usuario a eliminar
+
+    // Verificar si el usuario existe
+    const users = await query("SELECT * FROM users WHERE id = ?", [id])
+    if (users.length === 0) {
+      return res.status(404).json({ message: "Usuario no encontrado" })
+    }
+
+    // Eliminar el usuario de la base de datos
+    await query("DELETE FROM users WHERE id = ?", [id])
+
+    // Responder con éxito
+    res.json({ message: "Usuario eliminado exitosamente" })
+  } catch (error) {
+    console.error("Error al eliminar usuario:", error)
+    res.status(500).json({ message: "Error del servidor" })
+  }
+}
+
+// Exportar las funciones del controlador
+export default {
+  getAllUsers,
+  getUserById,
+  updateUser,
+  deleteUser,
+}
+
+PASO 8: IMPLEMENTACIÓN DE LAS RUTAS
+
+8.1 Crear las rutas de autenticación
+import express from "express" // Framework web
+import { register, login, getCurrentUser } from "../controllers/authController.js" // Importamos controladores
+import { authenticateToken } from "../middleware/auth.js" // Middleware de autenticación
+
+const router = express.Router() // Creamos un router de Express
+
+// Ruta de registro - POST /api/auth/register
+// Pública - No requiere autenticación
+router.post("/register", register)
+
+// Ruta de inicio de sesión - POST /api/auth/login
+// Pública - No requiere autenticación
+router.post("/login", login)
+
+// Ruta para obtener usuario actual - GET /api/auth/me
+// Protegida - Requiere token JWT válido
+router.get("/me", authenticateToken, getCurrentUser)
+
+export default router // Exportamos el router para usarlo en app.js
+
+8.2 Crear las rutas de usuarios
+import express from "express" // Framework web
+import { getAllUsers, getUserById, updateUser, deleteUser } from "../controllers/userController.js" // Controladores
+import { authenticateToken, isAdmin } from "../middleware/auth.js" // Middlewares de autenticación
+
+const router = express.Router() // Creamos un router de Express
+
+// Obtener todos los usuarios - GET /api/users
+// Protegida - Requiere token JWT válido y rol de administrador
+router.get("/", authenticateToken, isAdmin, getAllUsers)
+
+// Obtener usuario por ID - GET /api/users/:id
+// Protegida - Requiere token JWT válido
+router.get("/:id", authenticateToken, getUserById)
+
+// Actualizar usuario - PUT /api/users/:id
+// Protegida - Requiere token JWT válido
+router.put("/:id", authenticateToken, updateUser)
+
+// Eliminar usuario - DELETE /api/users/:id
+// Protegida - Requiere token JWT válido
+router.delete("/:id", authenticateToken, deleteUser)
+
+export default router // Exportamos el router para usarlo en app.js
+
+PASO 9: CONFIGURACIÓN DE LA APLICACIÓN EXPRESS
+
+9.1 Crear la aplicación Express
+import express from "express" // Framework web
+import cors from "cors" // Middleware para habilitar CORS
+import authRoutes from "./routes/authRoutes.js" // Rutas de autenticación
+import userRoutes from "./routes/userRoutes.js" // Rutas de usuarios
+
+const app = express() // Crear instancia de Express
+
+// Middleware
+app.use(cors()) // Habilita CORS para todas las rutas
+app.use(express.json()) // Parsea el cuerpo de las solicitudes como JSON
+
+// Rutas
+app.use("/api/auth", authRoutes) // Monta las rutas de autenticación en /api/auth
+app.use("/api/users", userRoutes) // Monta las rutas de usuarios en /api/users
+
+// Ruta raíz - GET /
+app.get("/", (req, res) => {
+  res.json({ message: "Bienvenido a la API de Autenticación JWT" })
+})
+
+export default app // Exporta la aplicación para usarla en index.js
+
+PASO 10: CONFIGURACIÓN DEL PUNTO DE ENTRADA
+
+10.1 Crear el punto de entrada
+import app from "./app.js" // Importa la aplicación Express configurada
+import { connectDB } from "./db.js" // Importa la función de conexión a la BD
+
+const PORT = process.env.PORT || 3000 // Puerto del servidor desde variables de entorno o 3000 por defecto
+
+// Conectar a la base de datos antes de iniciar el servidor
+connectDB()
+  .then(connected => {
+    if (!connected) {
+      // Si la conexión a la BD falla, termina la aplicación
+      console.error("No se pudo conectar a la base de datos. Saliendo...")
+      process.exit(1)
+    }
+    
+    // Iniciar el servidor si la conexión a la BD es exitosa
+    app.listen(PORT, () => {
+      console.log(`Servidor ejecutándose en el puerto ${PORT}`)
+      console.log(`Prueba la API en: http://localhost:${PORT}`)
+    })
+  })
+  .catch(err => {
+    // Manejo de errores inesperados
+    console.error("Error al iniciar la aplicación:", err)
+    process.exit(1)
+  })
+
+PASO 11: CONFIGURACIÓN DE THUNDER CLIENT Y PRUEBAS DE LA API
+
+11.1 Configuración de Thunder Client
+
+1. Instalar Thunder Client:
+   - Abre Visual Studio Code
+   - Ve a la pestaña de Extensiones (o presiona Ctrl+Shift+X)
+   - Busca "Thunder Client"
+   - Haz clic en "Instalar"
+
+2. Crear una nueva colección para organizar las pruebas:
+   - Haz clic en el icono de Thunder Client en la barra lateral
+   - Haz clic en "Collections" en el panel izquierdo
+   - Haz clic en "New Collection"
+   - Nombra la colección como "JWT Auth API Tests"
+
+11.2 Probar la ruta raíz
+
+1. Crear una nueva solicitud:
+   - En Thunder Client, haz clic en "New Request"
+   - Configura la solicitud:
+     - Método: GET
+     - URL: http://localhost:3000/
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Bienvenido a la API de Autenticación JWT"
+}
+
+2. Guardar la solicitud en la colección:
+   - Haz clic en "Save"
+   - Nombre: "Ruta Raíz"
+   - Selecciona la colección "JWT Auth API Tests"
+   - Haz clic en "Save"
+
+11.3 Registrar un nuevo usuario
+
+1. Crear una nueva solicitud:
+   - En Thunder Client, haz clic en "New Request"
+   - Configura la solicitud:
+     - Método: POST
+     - URL: http://localhost:3000/api/auth/register
+     - Headers: Content-Type: application/json
+     - Body (JSON):
+       {
+         "username": "testuser",
+         "email": "test@example.com",
+         "password": "password123"
+       }
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Usuario registrado exitosamente",
+  "user": {
+    "id": 3,
+    "username": "testuser",
+    "email": "test@example.com"
+  },
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+
+2. Guardar la solicitud y el token:
+   - Guarda la solicitud como "Registro de Usuario"
+   - Importante: Copia el token devuelto para usarlo en las siguientes pruebas
+   - En Thunder Client, puedes usar la función "Environment" para guardar el token:
+     - Haz clic en "Env" en el panel izquierdo
+     - Crea un nuevo entorno llamado "JWT Auth API"
+     - Añade una variable "userToken" con el valor del token copiado
+     - Haz clic en "Save"
+
+11.4 Iniciar sesión con el usuario creado
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: POST
+     - URL: http://localhost:3000/api/auth/login
+     - Headers: Content-Type: application/json
+     - Body (JSON):
+       {
+         "email": "test@example.com",
+         "password": "password123"
+       }
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Inicio de sesión exitoso",
+  "user": {
+    "id": 3,
+    "username": "testuser",
+    "email": "test@example.com"
+  },
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+
+2. Guardar la solicitud y actualizar el token:
+   - Guarda la solicitud como "Login de Usuario"
+   - Actualiza la variable "userToken" en el entorno con el nuevo token
+
+11.5 Obtener usuario actual (con token)
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: GET
+     - URL: http://localhost:3000/api/auth/me
+     - Headers: Authorization: Bearer {{userToken}}
+       - Nota: Thunder Client reemplazará automáticamente {{userToken}} con el valor guardado en el entorno
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "user": {
+    "id": 3,
+    "username": "testuser",
+    "email": "test@example.com"
+  }
+}
+
+2. Guardar la solicitud:
+   - Guarda la solicitud como "Obtener Usuario Actual"
+
+11.6 Iniciar sesión como administrador
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: POST
+     - URL: http://localhost:3000/api/auth/login
+     - Headers: Content-Type: application/json
+     - Body (JSON):
+       {
+         "email": "admin@example.com",
+         "password": "admin123"
+       }
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Inicio de sesión exitoso",
+  "user": {
+    "id": 1,
+    "username": "admin",
+    "email": "admin@example.com"
+  },
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+
+2. Guardar la solicitud y el token de administrador:
+   - Guarda la solicitud como "Login de Administrador"
+   - Añade una nueva variable "adminToken" en el entorno con el valor del token de administrador
+   - Haz clic en "Save"
+
+11.7 Obtener todos los usuarios (como administrador)
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: GET
+     - URL: http://localhost:3000/api/users
+     - Headers: Authorization: Bearer {{adminToken}}
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "users": [
+    {
+      "id": 1,
+      "username": "admin",
+      "email": "admin@example.com",
+      "created_at": "2023-09-15T12:00:00.000Z"
+    },
+    {
+      "id": 2,
+      "username": "user",
+      "email": "user@example.com",
+      "created_at": "2023-09-15T12:00:00.000Z"
+    },
+    {
+      "id": 3,
+      "username": "testuser",
+      "email": "test@example.com",
+      "created_at": "2023-09-15T12:00:00.000Z"
+    }
+  ]
+}
+
+2. Guardar la solicitud:
+   - Guarda la solicitud como "Obtener Todos los Usuarios (Admin)"
+
+11.8 Intentar obtener todos los usuarios (como usuario regular)
+
+1. Duplicar la solicitud anterior:
+   - Haz clic derecho en la solicitud "Obtener Todos los Usuarios (Admin)"
+   - Selecciona "Duplicate"
+   - Cambia el header de autorización a: Authorization: Bearer {{userToken}}
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Acceso denegado. Se requiere rol de administrador."
+}
+
+2. Guardar la solicitud:
+   - Guarda la solicitud como "Obtener Todos los Usuarios (Usuario Regular)"
+
+11.9 Obtener usuario por ID
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: GET
+     - URL: http://localhost:3000/api/users/3
+     - Headers: Authorization: Bearer {{userToken}}
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "user": {
+    "id": 3,
+    "username": "testuser",
+    "email": "test@example.com",
+    "created_at": "2023-09-15T12:00:00.000Z"
+  }
+}
+
+2. Guardar la solicitud:
+   - Guarda la solicitud como "Obtener Usuario por ID"
+
+11.10 Actualizar usuario
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: PUT
+     - URL: http://localhost:3000/api/users/3
+     - Headers: 
+       - Content-Type: application/json
+       - Authorization: Bearer {{userToken}}
+     - Body (JSON):
+       {
+         "username": "updated_user",
+         "email": "updated@example.com"
+       }
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Usuario actualizado exitosamente"
+}
+
+2. Guardar la solicitud:
+   - Guarda la solicitu 
+{
+  "message": "Usuario actualizado exitosamente"
+}
+
+2. Guardar la solicitud:
+   - Guarda la solicitud como "Actualizar Usuario"
+
+11.11 Verificar la actualización
+
+1. Reutilizar la solicitud "Obtener Usuario por ID":
+   - Abre la solicitud guardada "Obtener Usuario por ID"
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "user": {
+    "id": 3,
+    "username": "updated_user",
+    "email": "updated@example.com",
+    "created_at": "2023-09-15T12:00:00.000Z"
+  }
+}
+
+11.12 Crear otro usuario para eliminar
+
+1. Duplicar la solicitud "Registro de Usuario":
+   - Cambia el body a:
+     {
+       "username": "userToDelete",
+       "email": "delete@example.com",
+       "password": "password123"
+     }
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Usuario registrado exitosamente",
+  "user": {
+    "id": 4,
+    "username": "userToDelete",
+    "email": "delete@example.com"
+  },
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+
+2. Guardar la solicitud y el ID del usuario:
+   - Guarda la solicitud como "Registro de Usuario para Eliminar"
+   - Anota el ID del usuario (en este ejemplo, 4)
+
+11.13 Eliminar usuario
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: DELETE
+     - URL: http://localhost:3000/api/users/4
+     - Headers: Authorization: Bearer {{adminToken}}
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Usuario eliminado exitosamente"
+}
+
+2. Guardar la solicitud:
+   - Guarda la solicitud como "Eliminar Usuario"
+
+11.14 Verificar la eliminación
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: GET
+     - URL: http://localhost:3000/api/users/4
+     - Headers: Authorization: Bearer {{adminToken}}
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Usuario no encontrado"
+}
+
+2. Guardar la solicitud:
+   - Guarda la solicitud como "Verificar Eliminación de Usuario"
+
+PASO 12: PRUEBAS DE FUNCIONALIDADES ADICIONALES (SI LAS IMPLEMENTASTE)
+
+12.1 Probar renovación de token
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: POST
+     - URL: http://localhost:3000/api/auth/refresh-token
+     - Headers: Content-Type: application/json
+     - Body (JSON):
+       {
+         "refreshToken": "{{userToken}}"
+       }
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Token renovado exitosamente",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+
+2. Guardar la solicitud y el nuevo token:
+   - Guarda la solicitud como "Renovar Token"
+   - Actualiza la variable "userToken" en el entorno con el nuevo token
+
+12.2 Probar cierre de sesión
+
+1. Crear una nueva solicitud:
+   - Configura la solicitud:
+     - Método: POST
+     - URL: http://localhost:3000/api/auth/logout
+     - Headers: Authorization: Bearer {{userToken}}
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Cierre de sesión exitoso"
+}
+
+2. Guardar la solicitud:
+   - Guarda la solicitud como "Cerrar Sesión"
+
+12.3 Verificar que el token ha sido invalidado
+
+1. Reutilizar la solicitud "Obtener Usuario Actual":
+   - Abre la solicitud guardada "Obtener Usuario Actual"
+   - Haz clic en "Send"
+
+Resultado esperado:
+{
+  "message": "Token inválido"
+}
+
+PASO 13: ORGANIZACIÓN DE LAS PRUEBAS EN THUNDER CLIENT
+
+13.1 Crear carpetas para organizar las solicitudes
+
+1. Crear carpeta para pruebas de autenticación:
+   - Haz clic derecho en la colección "JWT Auth API Tests"
+   - Selecciona "New Folder"
+   - Nombre: "Autenticación"
+   - Mueve las solicitudes relacionadas con autenticación a esta carpeta
+
+2. Crear carpeta para pruebas de usuarios:
+   - Haz clic derecho en la colección "JWT Auth API Tests"
+   - Selecciona "New Folder"
+   - Nombre: "Usuarios"
+   - Mueve las solicitudes relacionadas con usuarios a esta carpeta
+
+13.2 Crear un flujo de prueba completo
+
+Thunder Client permite ejecutar múltiples solicitudes en secuencia, lo que es útil para probar flujos completos:
+
+1. Crear un nuevo flujo de prueba:
+   - Haz clic en "Collections" en el panel izquierdo
+   - Haz clic derecho en la colección "JWT Auth API Tests"
+   - Selecciona "Run All"
+   - Configura el orden de las solicitudes para probar el flujo completo
+   - Haz clic en "Run All" para ejecutar todas las pruebas 
